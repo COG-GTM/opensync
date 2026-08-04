@@ -80,6 +80,22 @@ typedef void (*osp_dl_cb)(const enum osp_dl_status status, void *cb_ctx);
  */
 bool osp_dl_download(char *url, char *dst_path, int timeout, osp_dl_cb dl_cb, void *cb_ctx);
 
+/**
+ * Resolve the CA bundle to pin for OpenSync downloads.
+ *
+ * @param[in] ca_file  Path to the configured OpenSync CA file, may be NULL
+ *
+ * @return @p ca_file if it exists and is readable, NULL otherwise
+ *
+ * A NULL return means the connection cannot be pinned to the OpenSync CA.
+ * Callers must not fall through to the system trust store in that case: the
+ * downloads served over this transport (firmware images, packages) are only
+ * as trustworthy as the set of CAs that can sign for their origin.
+ *
+ * Exposed for unit tests; not part of the OSP target API.
+ */
+const char *osp_dl_ca_file(const char *ca_file);
+
 
 /// @} OSP_DL
 /// @} OSP

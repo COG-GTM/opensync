@@ -598,6 +598,28 @@ void osp_dl_curl_io_set(struct osp_dl_curl *dc, osp_dl_curl_io_fn_t *io_fn)
  *  osp_dl_curl support functions
  * ===========================================================================
  */
+
+/*
+ * Return @p ca_file if it can be used to pin the connection, NULL otherwise.
+ *
+ * Checking for readability rather than mere existence: a CA file that cannot
+ * be opened is not a CA file cURL can verify against.
+ */
+const char *osp_dl_ca_file(const char *ca_file)
+{
+    if (ca_file == NULL || ca_file[0] == '\0')
+    {
+        return NULL;
+    }
+
+    if (access(ca_file, R_OK) != 0)
+    {
+        return NULL;
+    }
+
+    return ca_file;
+}
+
 /*
  * Acquire a cURL handle for url @p url
  */
@@ -607,6 +629,7 @@ CURL *osp_dl_curl_get_handle(struct osp_dl_curl *dc, const char *url)
 
     static bool once = true;
     CURL *curl = NULL;
+    const char *ca_file;
 
     if (once)
     {
@@ -728,10 +751,11 @@ CURL *osp_dl_curl_get_handle(struct osp_dl_curl *dc, const char *url)
                 curl_easy_strerror(rc));
         goto error;
     }
-    /* Set the certificate authority file */
-    if(access(target_opensync_ca_filename(), F_OK) != 0 )
+    /* Pin the transport to the OpenSync certificate authority */
+    ca_file = osp_dl_ca_file(target_opensync_ca_filename());
+    if (ca_file != NULL)
     {
-        rc = curl_easy_setopt(curl, CURLOPT_CAINFO, target_opensync_ca_filename());
+        rc = curl_easy_setopt(curl, CURLOPT_CAINFO, ca_file);
         if (rc != CURLE_OK)
         {
             LOG(ERR, "curl[%jd]: Error setting the CA file: %s",
@@ -740,6 +764,42 @@ CURL *osp_dl_curl_get_handle(struct osp_dl_curl *dc, const char *url)
             goto error;
         }
     }
+#if !defined(CONFIG_OSP_DL_CURL_ALLOW_UNTRUSTED_CONNECTIONS)
+    else
+    {
+        /*
+         * Without the CA file the transfer would be validated against the
+         * system trust store, so any publicly trusted CA could sign for the
+         * download origin. Refuse the download instead.
+         */
+        LOG(ERR, "curl[%jd]: OpenSync CA file %s is missing or unreadable, refusing to download over an unpinned connection.",
+                dc->dc_id,
+                target_opensync_ca_filename());
+        goto error;
+    }
+
+    /*
+     * Peer and hostname verification are the cURL defaults; set them
+     * explicitly so the transfer does not inherit a weaker configuration.
+     */
+    rc = curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    if (rc != CURLE_OK)
+    {
+        LOG(ERR, "curl[%jd]: Error enabling peer verification: %s",
+                dc->dc_id,
+                curl_easy_strerror(rc));
+        goto error;
+    }
+
+    rc = curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    if (rc != CURLE_OK)
+    {
+        LOG(ERR, "curl[%jd]: Error enabling hostname verification: %s",
+                dc->dc_id,
+                curl_easy_strerror(rc));
+        goto error;
+    }
+#endif
 
 #if defined(CONFIG_OSP_DL_CURL_ALLOW_UNTRUSTED_CONNECTIONS)
     rc = curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
