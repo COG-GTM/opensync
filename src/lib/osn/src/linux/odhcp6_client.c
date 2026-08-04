@@ -416,7 +416,7 @@ void odhcp6_client_debounce_fn(struct ev_loop *loop, ev_debounce *w, int revent)
          * Parse various options
          */
         optidx = odhcp6_client_tag_from_str(name);
-        if (optidx < 0) continue;
+        if (optidx < 0 || optidx >= OSN_DHCP_OPTIONS_MAX) continue;
 
         /* Free old value, if any */
         if (self->oc_status.d6c_recv_options[optidx] != NULL)
@@ -571,7 +571,21 @@ int odhcp6_client_tag_from_str(const char *str)
     {
         long val;
         const char *popt = str + strlen("OPTION_");
-        if (os_atol((char *)popt, &val)) optidx = val;
+
+        if (!os_atol((char *)popt, &val)) return -1;
+
+        /*
+         * The option code is taken verbatim from the server reply and can be
+         * anything in the 16-bit option code space -- reject everything that
+         * cannot be stored in the received options array
+         */
+        if (val < 0 || val >= OSN_DHCP_OPTIONS_MAX)
+        {
+            LOG(DEBUG, "dhcpv6_client: Option code out of range, ignoring: %s", str);
+            return -1;
+        }
+
+        optidx = (int)val;
     }
 
     return optidx;
