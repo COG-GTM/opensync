@@ -35,6 +35,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 char *test_name = "test_common";
 extern void run_test_strexa(void);
+extern void run_test_util_hostname(void);
 
 int
 main(int argc, char *argv[])
@@ -48,6 +49,7 @@ main(int argc, char *argv[])
 
     run_test_sockaddr_storage();
     run_test_strexa();
+    run_test_util_hostname();
 
     return ut_fini();
 }

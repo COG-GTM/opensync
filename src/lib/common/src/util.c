@@ -61,6 +61,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #define UTIL_URI_MAX_LENG           512
 #define DANGEROUS_CHARACTERS        "|;<>&`$"
+#define UTIL_HOSTNAME_MAX_LEN       253
+#define UTIL_HOSTNAME_LABEL_MAX_LEN 63
 
 static bool
 is_private_10(uint32_t addr)
@@ -1758,6 +1760,99 @@ bool __is_input_shell_safe(const char* input, const char *calling_func)
     {
         LOGE("%s: Input string [%s] contains dangerous character", calling_func, input);
         return false;
+    }
+
+    return true;
+}
+
+/*
+ * Check a single DNS label: 1 to 63 characters of [A-Za-z0-9-], not starting
+ * or ending with a hyphen.
+ */
+static bool util_hostname_label_is_valid(const char *label, size_t label_len)
+{
+    size_t i;
+
+    if (label_len == 0 || label_len > UTIL_HOSTNAME_LABEL_MAX_LEN) return false;
+    if (label[0] == '-' || label[label_len - 1] == '-') return false;
+
+    for (i = 0; i < label_len; i++)
+    {
+        if (!isalnum((unsigned char)label[i]) && label[i] != '-') return false;
+    }
+
+    return true;
+}
+
+/*
+ * Check an IPv6 scope-id (interface name) suffix: a non-empty string of
+ * [A-Za-z0-9._-] characters.
+ */
+static bool util_scope_id_is_valid(const char *scope_id)
+{
+    size_t len = strlen(scope_id);
+    size_t i;
+
+    if (len == 0 || len >= C_IFNAME_LEN) return false;
+
+    for (i = 0; i < len; i++)
+    {
+        if (isalnum((unsigned char)scope_id[i])) continue;
+        if (strchr("._-", scope_id[i]) != NULL) continue;
+
+        return false;
+    }
+
+    return true;
+}
+
+bool __is_valid_hostname_or_ipaddr(const char *input, const char *calling_func)
+{
+    char host[UTIL_HOSTNAME_MAX_LEN + 1];
+    struct in6_addr addr6;
+    struct in_addr addr4;
+    const char *label;
+    const char *p;
+    char *scope_id;
+
+    if (input == NULL) return false;
+
+    LOGT("%s: Input string [%s] being checked", calling_func, input);
+
+    if (input[0] == '\0' || STRSCPY(host, input) < 0)
+    {
+        LOGE("%s: Input string is empty or too long to be a hostname or IP address", calling_func);
+        return false;
+    }
+
+    /* An IPv6 address may carry a scope-id suffix, for example fe80::1%eth0 */
+    scope_id = strchr(host, '%');
+    if (scope_id != NULL)
+    {
+        *scope_id++ = '\0';
+
+        if (inet_pton(AF_INET6, host, &addr6) == 1 && util_scope_id_is_valid(scope_id)) return true;
+
+        LOGE("%s: Input string [%s] is not a valid scoped IPv6 address", calling_func, input);
+        return false;
+    }
+
+    if (inet_pton(AF_INET, host, &addr4) == 1) return true;
+    if (inet_pton(AF_INET6, host, &addr6) == 1) return true;
+
+    /* Not an IP address, verify that it is a valid DNS hostname */
+    for (label = p = host;; p++)
+    {
+        if (*p != '.' && *p != '\0') continue;
+
+        if (!util_hostname_label_is_valid(label, (size_t)(p - label)))
+        {
+            LOGE("%s: Input string [%s] is not a valid hostname or IP address", calling_func, input);
+            return false;
+        }
+
+        if (*p == '\0') break;
+        label = p + 1;
     }
 
     return true;
