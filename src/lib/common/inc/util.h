@@ -236,6 +236,20 @@ bool __is_input_shell_safe(const char* input, const char *calling_func);
  */
 #define is_input_shell_safe(input) __is_input_shell_safe(input, __func__)
 
+bool __is_valid_hostname_or_ipaddr(const char *input, const char *calling_func);
+
+/**
+ * Check if a string is a valid IPv4 address, IPv6 address (optionally with a
+ * scope-id suffix, for example fe80::1%eth0) or DNS hostname. Use this to
+ * validate externally provided host names before they are passed to other
+ * subsystems, for example as an argument of a shell command.
+ *
+ * @param[in] input         The string we are inspecting
+ *
+ * @return true if input string is a valid hostname or IP address, false otherwise
+ */
+#define is_valid_hostname_or_ipaddr(input) __is_valid_hostname_or_ipaddr(input, __func__)
+
 /**
  * os_readlink(): a safer readlink() alternative
  * which takes care for NUL string termination

@@ -809,6 +809,17 @@ static bool iperf_run_async(struct st_context *st_ctx, bool run_reverse)
         return false;
     }
 
+    /*
+     * st_server is cloud-provided: reject anything that is not a plain
+     * hostname or IP address. It is passed to the shell as a positional
+     * parameter ($1) so that it can never be interpreted as shell code.
+     */
+    if (st_ctx->st_config.st_server_exists && !is_valid_hostname_or_ipaddr(st_ctx->st_config.st_server))
+    {
+        LOG(ERR, "ST_IPERF: Invalid st_server, not a hostname or IP address");
+        return false;
+    }
+
     if (st_ctx->st_config.st_port_exists)  // server port to listen on/connect to
     {
         snprintf(arg_port, sizeof(arg_port), " -p %d", st_ctx->st_config.st_port);
@@ -824,16 +835,16 @@ static bool iperf_run_async(struct st_context *st_ctx, bool run_reverse)
     /* Build speedtest command: */
     if (ST_IS_IPERF3_S(st_ctx))  // iperf server
     {
-        char *arg_bind = "";
+        const char *arg_bind = "";
         if (st_ctx->st_config.st_server_exists)  // bind to a specific interface
         {
-            arg_bind = strfmta(" -B %s", st_ctx->st_config.st_server);
+            arg_bind = " -B \"$1\"";
         }
 
         snprintf(iperf_cmd, sizeof(iperf_cmd), "%s -s -1 -i 0 -J %s%s %s", ST_IPERF_CMD, arg_bind, arg_port, CONFIG_IPERF_PARAM);
 
-        LOGI("ST_IPERF_S: Running command: %s", iperf_cmd);
-        server_pid = execsh_async_start(&st_ctx->speedtest_esa, iperf_cmd);
+        LOGI("ST_IPERF_S: Running command: %s (server: %s)", iperf_cmd, st_ctx->st_config.st_server);
+        server_pid = execsh_async_start(&st_ctx->speedtest_esa, iperf_cmd, st_ctx->st_config.st_server);
     }
     else if (ST_IS_IPERF3_C(st_ctx))  // iperf client
     {
@@ -877,9 +888,8 @@ static bool iperf_run_async(struct st_context *st_ctx, bool run_reverse)
             snprintf(arg_bw, sizeof(arg_bw), " -b %d", st_ctx->st_config.st_bw);
         }
 
-        snprintf(iperf_cmd, sizeof(iperf_cmd), "%s -i 0 -O 2 -J -c %s %s%s%s%s%s%s%s %s",
+        snprintf(iperf_cmd, sizeof(iperf_cmd), "%s -i 0 -O 2 -J -c \"$1\" %s%s%s%s%s%s%s %s",
              ST_IPERF_CMD,
-             st_ctx->st_config.st_server,
              arg_reverse,
              arg_port,
              arg_len,
@@ -892,8 +902,8 @@ static bool iperf_run_async(struct st_context *st_ctx, bool run_reverse)
         /* enable temporary performance optimizations */
         enable_perf_opt();
 
-        LOGI("ST_IPERF_C: Running command: \"%s\"", iperf_cmd);
-        server_pid = execsh_async_start(&st_ctx->speedtest_esa, iperf_cmd);
+        LOGI("ST_IPERF_C: Running command: \"%s\" (server: %s)", iperf_cmd, st_ctx->st_config.st_server);
+        server_pid = execsh_async_start(&st_ctx->speedtest_esa, iperf_cmd, st_ctx->st_config.st_server);
     }
     else
     {
