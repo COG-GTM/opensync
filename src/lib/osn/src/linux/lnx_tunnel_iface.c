@@ -24,9 +24,11 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <string.h>
 
 #include "osn_tunnel_iface.h"
 #include "lnx_tunnel_iface.h"
@@ -126,14 +128,77 @@ static const char lnx_tunnel_iface_delete[] = _S(
         ip link del "$1";
     fi;);
 
+/*
+ * Script for applying /proc/sys route-based tunnel tweaks.
+ *
+ * Input parameters:
+ *
+ * $1 - Interface name
+ */
+static const char lnx_tunnel_iface_route_based_tweaks[] = _S(
+    sysctl -w "net.ipv4.conf.$1.disable_policy=1";
+    sysctl -w "net.ipv4.conf.$1.rp_filter=2";);
+
+/*
+ * Script for applying /proc/sys route-based tunnel tweaks for IPv6.
+ *
+ * Input parameters:
+ *
+ * $1 - Interface name
+ */
+static const char lnx_tunnel_iface_route_based_tweaks_ipv6[] = _S(
+    sysctl -w "net.ipv6.conf.$1.disable_policy=1";);
+
 static bool set_proc_sys_route_based_tweaks(lnx_tunnel_iface_t *self);
 static bool set_proc_sys_route_based_tweaks_ipv6(lnx_tunnel_iface_t *self);
+
+/*
+ * Check that the interface name is a sane Linux interface name: non-empty, not
+ * longer than the maximum interface name length and made up only of
+ * alphanumeric characters, '_', '-' or '.'.
+ *
+ * Interface names are cloud (OVSDB) provided and are used in shell scripts and
+ * in /proc/sys paths, so anything else is rejected here.
+ */
+static bool lnx_tunnel_iface_ifname_valid(const char *ifname)
+{
+    size_t len;
+    size_t i;
+
+    if (ifname == NULL)
+    {
+        return false;
+    }
+
+    len = strlen(ifname);
+    if (len == 0 || len >= C_IFNAME_LEN)
+    {
+        return false;
+    }
+
+    for (i = 0; i < len; i++)
+    {
+        if (isalnum((unsigned char)ifname[i]) || ifname[i] == '_' || ifname[i] == '-' || ifname[i] == '.')
+        {
+            continue;
+        }
+        return false;
+    }
+
+    return true;
+}
 
 bool lnx_tunnel_iface_init(lnx_tunnel_iface_t *self, const char *ifname)
 {
     memset(self, 0, sizeof(*self));
 
     self->ti_type = OSN_TUNNEL_IFACE_TYPE_NOT_SET;
+
+    if (!lnx_tunnel_iface_ifname_valid(ifname))
+    {
+        LOG(ERR, "lnx_tunnel_iface: Invalid tunnel interface name: '%s'", ifname != NULL ? ifname : "");
+        return false;
+    }
 
     STRSCPY(self->ti_ifname, ifname);
 
@@ -193,6 +258,14 @@ bool lnx_tunnel_iface_key_set(lnx_tunnel_iface_t *self, int key)
 bool lnx_tunnel_iface_dev_set(lnx_tunnel_iface_t *self, const char *dev_ifname)
 {
     LOG(TRACE, "lnx_tunnel_iface: %s: dev_ifname=%s", __func__, dev_ifname);
+
+    /* An empty device interface name means no device interface is set */
+    if (dev_ifname == NULL || (dev_ifname[0] != '\0' && !lnx_tunnel_iface_ifname_valid(dev_ifname)))
+    {
+        LOG(ERR, "lnx_tunnel_iface: %s: Invalid device interface name: '%s'",
+                self->ti_ifname, dev_ifname != NULL ? dev_ifname : "");
+        return false;
+    }
 
     STRSCPY(self->ti_dev_ifname, dev_ifname);
     return true;
@@ -485,19 +558,9 @@ bool lnx_tunnel_iface_fini(lnx_tunnel_iface_t *self)
  */
 static bool set_proc_sys_route_based_tweaks(lnx_tunnel_iface_t *self)
 {
-    char shell_cmd[C_MAXPATH_LEN];
     int rc;
 
-    snprintf(
-            shell_cmd,
-            sizeof(shell_cmd),
-            "sysctl -w net.ipv4.conf.%s.disable_policy=1; "
-            "sysctl -w net.ipv4.conf.%s.rp_filter=2;",
-            self->ti_ifname,
-            self->ti_ifname
-            );
-
-    rc = execsh_log(LOG_SEVERITY_DEBUG, shell_cmd);
+    rc = execsh_log(LOG_SEVERITY_DEBUG, lnx_tunnel_iface_route_based_tweaks, self->ti_ifname);
     if (rc != 0)
     {
         LOG(WARN, "lnx_tunnel_iface: %s: Failed applying /proc/sys route-based tweaks", self->ti_ifname);
@@ -508,17 +571,9 @@ static bool set_proc_sys_route_based_tweaks(lnx_tunnel_iface_t *self)
 
 static bool set_proc_sys_route_based_tweaks_ipv6(lnx_tunnel_iface_t *self)
 {
-    char shell_cmd[C_MAXPATH_LEN];
     int rc;
 
-    snprintf(
-            shell_cmd,
-            sizeof(shell_cmd),
-            "sysctl -w net.ipv6.conf.%s.disable_policy=1",
-            self->ti_ifname
-            );
-
-    rc = execsh_log(LOG_SEVERITY_DEBUG, shell_cmd);
+    rc = execsh_log(LOG_SEVERITY_DEBUG, lnx_tunnel_iface_route_based_tweaks_ipv6, self->ti_ifname);
     if (rc != 0)
     {
         LOG(WARN, "lnx_tunnel_iface: %s: Failed applying /proc/sys route-based ipv6 tweaks", self->ti_ifname);
