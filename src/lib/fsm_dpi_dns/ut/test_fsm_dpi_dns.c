@@ -502,6 +502,46 @@ test_fsm_dpi_dns_process_attr_too_many_answers(void)
 }
 
 void
+test_fsm_dpi_dns_populate_response_ips_bounded(void)
+{
+    struct fsm_dpi_plugin_client_pkt_info pkt_info;
+    struct net_header_parser net_parser;
+    struct net_md_stats_accumulator acc;
+    struct dns_response_s dns_resp_ips;
+    struct dns_session u_session;
+    struct dpi_dns_client *mgr;
+    struct net_md_flow_key key;
+    struct fsm_session service;
+    struct fsm_session session;
+    struct dns_record *rec;
+    os_macaddr_t dmac;
+    size_t i;
+
+    setup_dns_state_machine_ctx(&session, &service, &u_session, &acc, &key,
+                                &dmac, &net_parser, &pkt_info);
+    mgr = fsm_dpi_dns_get_mgr();
+    rec = &mgr->curr_rec_processed;
+
+    /* A full record of IPv4 answers: more than the policy request can hold */
+    for (i = 0; i < ARRAY_SIZE(rec->resp); i++)
+    {
+        rec->resp[i].ip_v = 4;
+        memcpy(rec->resp[i].address, ipv4, NS_INADDRSZ);
+    }
+    rec->idx = ARRAY_SIZE(rec->resp);
+    TEST_ASSERT_TRUE(rec->idx > ARRAY_SIZE(dns_resp_ips.ipv4_addrs));
+
+    memset(&dns_resp_ips, 0, sizeof(dns_resp_ips));
+    fsm_dpi_dns_populate_response_ips(&dns_resp_ips);
+    TEST_ASSERT_EQUAL_INT(ARRAY_SIZE(dns_resp_ips.ipv4_addrs), dns_resp_ips.ipv4_cnt);
+    TEST_ASSERT_EQUAL_INT(0, dns_resp_ips.ipv6_cnt);
+    fsm_dpi_dns_free_dns_response_ips(&dns_resp_ips);
+
+    fsm_dpi_dns_reset_state();
+    mgr->initialized = false;
+}
+
+void
 test_fsm_dpi_dns_process_attr_oversized_address(void)
 {
     struct fsm_dpi_plugin_client_pkt_info pkt_info;
@@ -1422,6 +1462,7 @@ run_test_dns(void)
     RUN_TEST(test_fsm_dpi_dns_process_attr_no_answer);
     RUN_TEST(test_fsm_dpi_dns_process_attr_too_many_answers);
     RUN_TEST(test_fsm_dpi_dns_process_attr_oversized_address);
+    RUN_TEST(test_fsm_dpi_dns_populate_response_ips_bounded);
     RUN_TEST(test_fsm_dpi_dns_update_response_ips);
     RUN_TEST(test_fsm_dpi_dns_update_v4_tag_generation);
     RUN_TEST(test_fsm_dpi_dns_update_v6_tag_generation);

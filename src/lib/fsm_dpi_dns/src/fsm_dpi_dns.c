@@ -731,19 +731,21 @@ fsm_dpi_dns_populate_response_ips(struct dns_response_s *dns_resp_ips)
 
     rec = &mgr->curr_rec_processed;
 
-    for (i = 0; i < rec->idx; i++)
+    for (i = 0; i < rec->idx && i < ARRAY_SIZE(rec->resp); i++)
     {
         char ipv4_addr[INET_ADDRSTRLEN];
         char ipv6_addr[INET6_ADDRSTRLEN];
 
         if (rec->resp[i].ip_v == 4)
         {
+            if ((size_t)dns_resp_ips->ipv4_cnt >= ARRAY_SIZE(dns_resp_ips->ipv4_addrs)) continue;
             inet_ntop(AF_INET, rec->resp[i].address, ipv4_addr, INET_ADDRSTRLEN);
             dns_resp_ips->ipv4_addrs[dns_resp_ips->ipv4_cnt] = strdup(ipv4_addr);
             dns_resp_ips->ipv4_cnt++;
         }
         if (rec->resp[i].ip_v == 6)
         {
+            if ((size_t)dns_resp_ips->ipv6_cnt >= ARRAY_SIZE(dns_resp_ips->ipv6_addrs)) continue;
             inet_ntop(AF_INET6, rec->resp[i].address, ipv6_addr, INET6_ADDRSTRLEN);
             dns_resp_ips->ipv6_addrs[dns_resp_ips->ipv6_cnt] = strdup(ipv6_addr);
             dns_resp_ips->ipv6_cnt++;
