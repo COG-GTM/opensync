@@ -32,7 +32,7 @@ g_osw_stats_tp_bss_scan[OSW_STATS_BSS_SCAN_MAX__] = {
     [OSW_STATS_BSS_SCAN_PHY_NAME] = { .type = OSW_TLV_STRING },
     [OSW_STATS_BSS_SCAN_MAC_ADDRESS] = { .type = OSW_TLV_HWADDR },
     [OSW_STATS_BSS_SCAN_FREQ_MHZ] = { .type = OSW_TLV_U32 },
-    [OSW_STATS_BSS_SCAN_SSID] = { .type = OSW_TLV_UNSPEC },
+    [OSW_STATS_BSS_SCAN_SSID] = { .type = OSW_TLV_UNSPEC, .max_len = OSW_IEEE80211_SSID_LEN },
     [OSW_STATS_BSS_SCAN_WIDTH_MHZ] = { .type = OSW_TLV_U32 },
     [OSW_STATS_BSS_SCAN_IES] = { .type = OSW_TLV_UNSPEC },
     [OSW_STATS_BSS_SCAN_SNR_DB] = { .type = OSW_TLV_U32 },
@@ -79,7 +79,7 @@ osw_stats_defs_bss_scan_parse_ies(struct osw_tlv *data,
         const void *ssid_buf = parsed.base[ssid_eid].data;
         const size_t ssid_len = parsed.base[ssid_eid].datalen;
 
-        if (ssid_buf != NULL && ssid_len > 0) {
+        if (ssid_buf != NULL && ssid_len > 0 && ssid_len <= OSW_IEEE80211_SSID_LEN) {
             osw_tlv_put_buf(data, OSW_STATS_BSS_SCAN_SSID, ssid_buf, ssid_len);
         }
     }
