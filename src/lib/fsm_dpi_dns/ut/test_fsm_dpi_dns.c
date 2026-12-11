@@ -582,10 +582,27 @@ test_fsm_dpi_dns_process_attr_oversized_address(void)
     ret = fsm_dpi_dns_process_attr(&session, dns_ttl, RTS_TYPE_NUMBER, sizeof(ttl), &ttl, &pkt_info);
     TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
     ret = fsm_dpi_dns_process_attr(&session, dns_a, RTS_TYPE_BINARY, sizeof(big_addr), big_addr, &pkt_info);
-    TEST_ASSERT_EQUAL_INT(-1, ret);
-    TEST_ASSERT_EQUAL_INT(BEGIN_DNS, rec->next_state);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    TEST_ASSERT_EQUAL_INT(DNS_A_OFFSET, rec->next_state);
+    ret = fsm_dpi_dns_process_attr(&session, dns_a_offset, RTS_TYPE_NUMBER, sizeof(offset_v4), &offset_v4, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    /* The malformed answer is dropped, the record keeps going */
+    TEST_ASSERT_EQUAL_INT(DNS_TYPE, rec->next_state);
     TEST_ASSERT_EQUAL_UINT(0, rec->idx);
     TEST_ASSERT_EQUAL_UINT8(0, rec->resp[1].type);
+
+    /* A well-formed answer that follows is still recorded */
+    ret = fsm_dpi_dns_process_attr(&session, dns_type, RTS_TYPE_NUMBER, sizeof(type), &type, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_ttl, RTS_TYPE_NUMBER, sizeof(ttl), &ttl, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_a, RTS_TYPE_BINARY, strlen(ipv4), ipv4, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_a_offset, RTS_TYPE_NUMBER, sizeof(offset_v4), &offset_v4, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    TEST_ASSERT_EQUAL_UINT(1, rec->idx);
+    TEST_ASSERT_EQUAL_UINT8(4, rec->resp[0].ip_v);
+    TEST_ASSERT_EQUAL_MEMORY(ipv4, rec->resp[0].address, NS_INADDRSZ);
 
     /* AAAA record whose RDATA is longer than an IPv6 address */
     setup_dns_state_machine_ctx(&session, &service, &u_session, &acc, &key,
@@ -604,8 +621,11 @@ test_fsm_dpi_dns_process_attr_oversized_address(void)
     ret = fsm_dpi_dns_process_attr(&session, dns_ttl, RTS_TYPE_NUMBER, sizeof(ttl), &ttl, &pkt_info);
     TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
     ret = fsm_dpi_dns_process_attr(&session, dns_aaaa, RTS_TYPE_BINARY, sizeof(big_addr), big_addr, &pkt_info);
-    TEST_ASSERT_EQUAL_INT(-1, ret);
-    TEST_ASSERT_EQUAL_INT(BEGIN_DNS, rec->next_state);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    TEST_ASSERT_EQUAL_INT(DNS_AAAA_OFFSET, rec->next_state);
+    ret = fsm_dpi_dns_process_attr(&session, dns_aaaa_offset, RTS_TYPE_NUMBER, sizeof(offset_v6), &offset_v6, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    TEST_ASSERT_EQUAL_INT(DNS_TYPE, rec->next_state);
     TEST_ASSERT_EQUAL_UINT(0, rec->idx);
     TEST_ASSERT_EQUAL_UINT8(0, rec->resp[1].type);
 

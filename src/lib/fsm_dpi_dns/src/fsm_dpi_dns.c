@@ -1331,13 +1331,15 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
                 goto reset_state_machine;
             }
             if (rec->next_state != IP_ADDRESS) goto wrong_state;
-            if (length != NS_INADDRSZ)
-            {
-                LOGD("%s: invalid %s address length %u", __func__, attr, length);
-                goto reset_state_machine;
-            }
             rec->next_state = DNS_A_OFFSET;
             if (resp == NULL) break;
+            if (length != NS_INADDRSZ)
+            {
+                /* Drop only this answer: the offset state skips it */
+                LOGD("%s: invalid %s address length %u, dropping answer", __func__, attr, length);
+                resp->ip_v = 0;
+                break;
+            }
             resp->ip_v = 4;
             memcpy(resp->address, value, length);
             res = inet_ntop(AF_INET, value, ipv4_addr, INET_ADDRSTRLEN);
@@ -1357,7 +1359,7 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
             if (rec->next_state != curr_state) goto wrong_state;
 
             rec->next_state = DNS_TYPE;
-            if (resp == NULL) break;
+            if (resp == NULL || resp->ip_v == 0) break;
             resp->offset = *(int64_t *)value;
             LOGT("%s: copied %s - next is %s or end",
                  __func__, dns_state_str[curr_state], dns_state_str[rec->next_state]);
@@ -1377,13 +1379,15 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
             }
             if (rec->next_state != IP_ADDRESS) goto wrong_state;
 
-            if (length != NS_IN6ADDRSZ)
-            {
-                LOGD("%s: invalid %s address length %u", __func__, attr, length);
-                goto reset_state_machine;
-            }
             rec->next_state = DNS_AAAA_OFFSET;
             if (resp == NULL) break;
+            if (length != NS_IN6ADDRSZ)
+            {
+                /* Drop only this answer: the offset state skips it */
+                LOGD("%s: invalid %s address length %u, dropping answer", __func__, attr, length);
+                resp->ip_v = 0;
+                break;
+            }
             resp->ip_v = 6;
             memcpy(resp->address, value, length);
             res = inet_ntop(AF_INET6, value, ipv6_addr, INET6_ADDRSTRLEN);
@@ -1403,7 +1407,7 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
             if (rec->next_state != curr_state) goto wrong_state;
 
             rec->next_state = DNS_TYPE;
-            if (resp == NULL) break;
+            if (resp == NULL || resp->ip_v == 0) break;
             resp->offset = *(int64_t *)value;
             LOGT("%s: copied %s - next is %s or end",
                  __func__, dns_state_str[curr_state], dns_state_str[rec->next_state]);
