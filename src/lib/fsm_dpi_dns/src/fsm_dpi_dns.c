@@ -624,6 +624,7 @@ fsm_dpi_dns_update_response_ips(struct net_header_parser *net_header,
     uint8_t *packet;
     bool is_updated;
     size_t dns_pkt_len;
+    size_t addr_len;
     size_t parsed;
     size_t i;
     bool success;
@@ -644,11 +645,15 @@ fsm_dpi_dns_update_response_ips(struct net_header_parser *net_header,
     parsed = net_header->parsed;
 
     if (key->ipprotocol != IPPROTO_UDP) return is_updated;
+    if (parsed > net_header->caplen) return is_updated;
 
     dns_pkt_len = net_header->caplen - parsed;
 
-    for (i = 0; i < rec->idx; i++)
+    for (i = 0; i < rec->idx && i < ARRAY_SIZE(rec->resp); i++)
     {
+        addr_len = (rec->resp[i].ip_v == 6) ? NS_IN6ADDRSZ : NS_INADDRSZ;
+        if ((size_t)rec->resp[i].offset + addr_len > dns_pkt_len) continue;
+
         if (rec->resp[i].ip_v == 4)
         {
             char *ipv4_addr = fsm_dns_check_redirect(policy_reply->redirects[0],
@@ -726,19 +731,21 @@ fsm_dpi_dns_populate_response_ips(struct dns_response_s *dns_resp_ips)
 
     rec = &mgr->curr_rec_processed;
 
-    for (i = 0; i < rec->idx; i++)
+    for (i = 0; i < rec->idx && i < ARRAY_SIZE(rec->resp); i++)
     {
         char ipv4_addr[INET_ADDRSTRLEN];
         char ipv6_addr[INET6_ADDRSTRLEN];
 
         if (rec->resp[i].ip_v == 4)
         {
+            if ((size_t)dns_resp_ips->ipv4_cnt >= ARRAY_SIZE(dns_resp_ips->ipv4_addrs)) continue;
             inet_ntop(AF_INET, rec->resp[i].address, ipv4_addr, INET_ADDRSTRLEN);
             dns_resp_ips->ipv4_addrs[dns_resp_ips->ipv4_cnt] = strdup(ipv4_addr);
             dns_resp_ips->ipv4_cnt++;
         }
         if (rec->resp[i].ip_v == 6)
         {
+            if ((size_t)dns_resp_ips->ipv6_cnt >= ARRAY_SIZE(dns_resp_ips->ipv6_addrs)) continue;
             inet_ntop(AF_INET6, rec->resp[i].address, ipv6_addr, INET6_ADDRSTRLEN);
             dns_resp_ips->ipv6_addrs[dns_resp_ips->ipv6_cnt] = strdup(ipv6_addr);
             dns_resp_ips->ipv6_cnt++;
@@ -1153,6 +1160,7 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
 {
     struct net_header_parser *net_parser;
     struct net_md_stats_accumulator *acc;
+    struct dns_response *resp;
     struct dpi_dns_client *mgr;
     enum dns_state curr_state;
     struct dns_record *rec;
@@ -1191,6 +1199,9 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
     }
 
     rec = &mgr->curr_rec_processed;
+
+    /* Answers beyond the record capacity are parsed but not stored */
+    resp = (rec->idx < ARRAY_SIZE(rec->resp)) ? &rec->resp[rec->idx] : NULL;
 
     curr_state = get_dns_state(attr);
     switch (curr_state)
@@ -1279,9 +1290,14 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
             if (rec->next_state != curr_state) goto wrong_state;
 
             rec->next_state = DNS_TTL;
-            rec->resp[rec->idx].type = *(int64_t *)value;
+            if (resp == NULL)
+            {
+                LOGD("%s: too many answers for %s, dropping answer", __func__, rec->qname);
+                break;
+            }
+            resp->type = *(int64_t *)value;
             LOGT("%s: copied %s = %d - next is %s",
-                 __func__, dns_state_str[curr_state], rec->resp[rec->idx].type,
+                 __func__, dns_state_str[curr_state], resp->type,
                  dns_state_str[rec->next_state]);
             break;
         }
@@ -1296,9 +1312,10 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
             if (rec->next_state != curr_state) goto wrong_state;
 
             rec->next_state = IP_ADDRESS;
-            rec->resp[rec->idx].ttl = *(int64_t *)value;
+            if (resp == NULL) break;
+            resp->ttl = *(int64_t *)value;
             LOGT("%s: copied %s = %d - next is %s",
-                 __func__, dns_state_str[curr_state], rec->resp[rec->idx].ttl,
+                 __func__, dns_state_str[curr_state], resp->ttl,
                  dns_state_str[rec->next_state]);
             break;
         }
@@ -1315,8 +1332,16 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
             }
             if (rec->next_state != IP_ADDRESS) goto wrong_state;
             rec->next_state = DNS_A_OFFSET;
-            rec->resp[rec->idx].ip_v = 4;
-            memcpy(rec->resp[rec->idx].address, value, length);
+            if (resp == NULL) break;
+            if (length != NS_INADDRSZ)
+            {
+                /* Drop only this answer: the offset state skips it */
+                LOGD("%s: invalid %s address length %u, dropping answer", __func__, attr, length);
+                resp->ip_v = 0;
+                break;
+            }
+            resp->ip_v = 4;
+            memcpy(resp->address, value, length);
             res = inet_ntop(AF_INET, value, ipv4_addr, INET_ADDRSTRLEN);
             LOGT("%s: copied %s - next is %s",
                  __func__, (res != NULL ? ipv4_addr : dns_state_str[curr_state]),
@@ -1334,7 +1359,8 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
             if (rec->next_state != curr_state) goto wrong_state;
 
             rec->next_state = DNS_TYPE;
-            rec->resp[rec->idx].offset = *(int64_t *)value;
+            if (resp == NULL || resp->ip_v == 0) break;
+            resp->offset = *(int64_t *)value;
             LOGT("%s: copied %s - next is %s or end",
                  __func__, dns_state_str[curr_state], dns_state_str[rec->next_state]);
             rec->idx++;
@@ -1354,8 +1380,16 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
             if (rec->next_state != IP_ADDRESS) goto wrong_state;
 
             rec->next_state = DNS_AAAA_OFFSET;
-            rec->resp[rec->idx].ip_v = 6;
-            memcpy(rec->resp[rec->idx].address, value, length);
+            if (resp == NULL) break;
+            if (length != NS_IN6ADDRSZ)
+            {
+                /* Drop only this answer: the offset state skips it */
+                LOGD("%s: invalid %s address length %u, dropping answer", __func__, attr, length);
+                resp->ip_v = 0;
+                break;
+            }
+            resp->ip_v = 6;
+            memcpy(resp->address, value, length);
             res = inet_ntop(AF_INET6, value, ipv6_addr, INET6_ADDRSTRLEN);
             LOGT("%s: copied %s - next is %s",
                  __func__, (res != NULL ? ipv6_addr : dns_state_str[curr_state]),
@@ -1373,7 +1407,8 @@ fsm_dpi_dns_process_attr(struct fsm_session *session, const char *attr,
             if (rec->next_state != curr_state) goto wrong_state;
 
             rec->next_state = DNS_TYPE;
-            rec->resp[rec->idx].offset = *(int64_t *)value;
+            if (resp == NULL || resp->ip_v == 0) break;
+            resp->offset = *(int64_t *)value;
             LOGT("%s: copied %s - next is %s or end",
                  __func__, dns_state_str[curr_state], dns_state_str[rec->next_state]);
             rec->idx++;

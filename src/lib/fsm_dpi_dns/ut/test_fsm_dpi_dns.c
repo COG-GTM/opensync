@@ -401,6 +401,238 @@ test_fsm_dpi_dns_process_attr_no_answer(void)
     TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
 }
 
+static void
+setup_dns_state_machine_ctx(struct fsm_session *session,
+                            struct fsm_session *service,
+                            struct dns_session *u_session,
+                            struct net_md_stats_accumulator *acc,
+                            struct net_md_flow_key *key,
+                            os_macaddr_t *dmac,
+                            struct net_header_parser *net_parser,
+                            struct fsm_dpi_plugin_client_pkt_info *pkt_info)
+{
+    static uint8_t pkt[64];
+    struct dpi_dns_client *mgr;
+
+    MEMZERO(*session);
+    MEMZERO(*service);
+    MEMZERO(*u_session);
+    MEMZERO(*acc);
+    MEMZERO(*key);
+    MEMZERO(*net_parser);
+    MEMZERO(*pkt_info);
+
+    /* A multicast destination makes the generic DPI client inspect the flow */
+    memset(dmac->addr, 0xff, sizeof(dmac->addr));
+    key->dmac = dmac;
+    acc->key = key;
+    acc->originator = NET_MD_ACC_ORIGINATOR_SRC;
+    net_parser->start = pkt;
+    pkt_info->acc = acc;
+    pkt_info->parser = net_parser;
+    session->service = service;
+    session->handler_ctxt = u_session;
+
+    mgr = fsm_dpi_dns_get_mgr();
+    mgr->initialized = true;
+    fsm_dpi_dns_reset_state();
+}
+
+void
+test_fsm_dpi_dns_process_attr_too_many_answers(void)
+{
+    struct fsm_dpi_plugin_client_pkt_info pkt_info;
+    struct net_header_parser net_parser;
+    struct net_md_stats_accumulator acc;
+    struct dns_session u_session;
+    struct dpi_dns_client *mgr;
+    struct net_md_flow_key key;
+    struct fsm_session service;
+    struct fsm_session session;
+    struct dns_record *rec;
+    os_macaddr_t dmac;
+    int64_t nanswers;
+    int64_t qtype;
+    int64_t a_type;
+    size_t max;
+    int ret;
+    int i;
+
+    setup_dns_state_machine_ctx(&session, &service, &u_session, &acc, &key,
+                                &dmac, &net_parser, &pkt_info);
+    mgr = fsm_dpi_dns_get_mgr();
+    rec = &mgr->curr_rec_processed;
+    max = ARRAY_SIZE(rec->resp);
+
+    qtype = 1;
+    a_type = 1;
+    nanswers = max + 16;
+
+    ret = fsm_dpi_dns_process_attr(&session, begin, RTS_TYPE_STRING, 3, "dns", &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_qname, RTS_TYPE_STRING, strlen(fqdn), fqdn, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, "dns.qtype", RTS_TYPE_NUMBER, sizeof(qtype), &qtype, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, "dns.nanswers", RTS_TYPE_NUMBER, sizeof(nanswers), &nanswers, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+
+    /* A response carrying more answers than the record can hold */
+    for (i = 0; i < nanswers; i++)
+    {
+        ret = fsm_dpi_dns_process_attr(&session, dns_type, RTS_TYPE_NUMBER, sizeof(a_type), &a_type, &pkt_info);
+        TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+        ret = fsm_dpi_dns_process_attr(&session, dns_ttl, RTS_TYPE_NUMBER, sizeof(ttl), &ttl, &pkt_info);
+        TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+        ret = fsm_dpi_dns_process_attr(&session, dns_a, RTS_TYPE_BINARY, strlen(ipv4), ipv4, &pkt_info);
+        TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+        ret = fsm_dpi_dns_process_attr(&session, dns_a_offset, RTS_TYPE_NUMBER, sizeof(offset_v4), &offset_v4, &pkt_info);
+        TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+        TEST_ASSERT_TRUE(rec->idx <= max);
+    }
+
+    TEST_ASSERT_EQUAL_UINT(max, rec->idx);
+    TEST_ASSERT_EQUAL_INT(DNS_TYPE, rec->next_state);
+    TEST_ASSERT_EQUAL_UINT16(nanswers, rec->ancount);
+    TEST_ASSERT_EQUAL_UINT8(qtype, rec->qtype);
+    TEST_ASSERT_EQUAL_STRING(fqdn, rec->qname);
+
+    fsm_dpi_dns_reset_state();
+    mgr->initialized = false;
+}
+
+void
+test_fsm_dpi_dns_populate_response_ips_bounded(void)
+{
+    struct fsm_dpi_plugin_client_pkt_info pkt_info;
+    struct net_header_parser net_parser;
+    struct net_md_stats_accumulator acc;
+    struct dns_response_s dns_resp_ips;
+    struct dns_session u_session;
+    struct dpi_dns_client *mgr;
+    struct net_md_flow_key key;
+    struct fsm_session service;
+    struct fsm_session session;
+    struct dns_record *rec;
+    os_macaddr_t dmac;
+    size_t i;
+
+    setup_dns_state_machine_ctx(&session, &service, &u_session, &acc, &key,
+                                &dmac, &net_parser, &pkt_info);
+    mgr = fsm_dpi_dns_get_mgr();
+    rec = &mgr->curr_rec_processed;
+
+    /* A full record of IPv4 answers: more than the policy request can hold */
+    for (i = 0; i < ARRAY_SIZE(rec->resp); i++)
+    {
+        rec->resp[i].ip_v = 4;
+        memcpy(rec->resp[i].address, ipv4, NS_INADDRSZ);
+    }
+    rec->idx = ARRAY_SIZE(rec->resp);
+    TEST_ASSERT_TRUE(rec->idx > ARRAY_SIZE(dns_resp_ips.ipv4_addrs));
+
+    memset(&dns_resp_ips, 0, sizeof(dns_resp_ips));
+    fsm_dpi_dns_populate_response_ips(&dns_resp_ips);
+    TEST_ASSERT_EQUAL_INT(ARRAY_SIZE(dns_resp_ips.ipv4_addrs), dns_resp_ips.ipv4_cnt);
+    TEST_ASSERT_EQUAL_INT(0, dns_resp_ips.ipv6_cnt);
+    fsm_dpi_dns_free_dns_response_ips(&dns_resp_ips);
+
+    fsm_dpi_dns_reset_state();
+    mgr->initialized = false;
+}
+
+void
+test_fsm_dpi_dns_process_attr_oversized_address(void)
+{
+    struct fsm_dpi_plugin_client_pkt_info pkt_info;
+    struct net_header_parser net_parser;
+    struct net_md_stats_accumulator acc;
+    struct dns_session u_session;
+    struct dpi_dns_client *mgr;
+    struct net_md_flow_key key;
+    struct fsm_session service;
+    struct fsm_session session;
+    struct dns_record *rec;
+    uint8_t big_addr[64];
+    os_macaddr_t dmac;
+    int64_t nanswers;
+    int64_t qtype;
+    int ret;
+
+    memset(big_addr, 0x41, sizeof(big_addr));
+    nanswers = 1;
+    qtype = 1;
+
+    /* A record whose RDATA is longer than an IPv4 address */
+    setup_dns_state_machine_ctx(&session, &service, &u_session, &acc, &key,
+                                &dmac, &net_parser, &pkt_info);
+    mgr = fsm_dpi_dns_get_mgr();
+    rec = &mgr->curr_rec_processed;
+
+    ret = fsm_dpi_dns_process_attr(&session, begin, RTS_TYPE_STRING, 3, "dns", &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_qname, RTS_TYPE_STRING, strlen(fqdn), fqdn, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, "dns.qtype", RTS_TYPE_NUMBER, sizeof(qtype), &qtype, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, "dns.nanswers", RTS_TYPE_NUMBER, sizeof(nanswers), &nanswers, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_type, RTS_TYPE_NUMBER, sizeof(type), &type, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_ttl, RTS_TYPE_NUMBER, sizeof(ttl), &ttl, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_a, RTS_TYPE_BINARY, sizeof(big_addr), big_addr, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    TEST_ASSERT_EQUAL_INT(DNS_A_OFFSET, rec->next_state);
+    ret = fsm_dpi_dns_process_attr(&session, dns_a_offset, RTS_TYPE_NUMBER, sizeof(offset_v4), &offset_v4, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    /* The malformed answer is dropped, the record keeps going */
+    TEST_ASSERT_EQUAL_INT(DNS_TYPE, rec->next_state);
+    TEST_ASSERT_EQUAL_UINT(0, rec->idx);
+    TEST_ASSERT_EQUAL_UINT8(0, rec->resp[1].type);
+
+    /* A well-formed answer that follows is still recorded */
+    ret = fsm_dpi_dns_process_attr(&session, dns_type, RTS_TYPE_NUMBER, sizeof(type), &type, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_ttl, RTS_TYPE_NUMBER, sizeof(ttl), &ttl, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_a, RTS_TYPE_BINARY, strlen(ipv4), ipv4, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_a_offset, RTS_TYPE_NUMBER, sizeof(offset_v4), &offset_v4, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    TEST_ASSERT_EQUAL_UINT(1, rec->idx);
+    TEST_ASSERT_EQUAL_UINT8(4, rec->resp[0].ip_v);
+    TEST_ASSERT_EQUAL_MEMORY(ipv4, rec->resp[0].address, NS_INADDRSZ);
+
+    /* AAAA record whose RDATA is longer than an IPv6 address */
+    setup_dns_state_machine_ctx(&session, &service, &u_session, &acc, &key,
+                                &dmac, &net_parser, &pkt_info);
+
+    ret = fsm_dpi_dns_process_attr(&session, begin, RTS_TYPE_STRING, 3, "dns", &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_qname, RTS_TYPE_STRING, strlen(fqdn), fqdn, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, "dns.qtype", RTS_TYPE_NUMBER, sizeof(qtype), &qtype, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, "dns.nanswers", RTS_TYPE_NUMBER, sizeof(nanswers), &nanswers, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_type, RTS_TYPE_NUMBER, sizeof(type), &type, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_ttl, RTS_TYPE_NUMBER, sizeof(ttl), &ttl, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    ret = fsm_dpi_dns_process_attr(&session, dns_aaaa, RTS_TYPE_BINARY, sizeof(big_addr), big_addr, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    TEST_ASSERT_EQUAL_INT(DNS_AAAA_OFFSET, rec->next_state);
+    ret = fsm_dpi_dns_process_attr(&session, dns_aaaa_offset, RTS_TYPE_NUMBER, sizeof(offset_v6), &offset_v6, &pkt_info);
+    TEST_ASSERT_EQUAL_INT(FSM_DPI_IGNORED, ret);
+    TEST_ASSERT_EQUAL_INT(DNS_TYPE, rec->next_state);
+    TEST_ASSERT_EQUAL_UINT(0, rec->idx);
+    TEST_ASSERT_EQUAL_UINT8(0, rec->resp[1].type);
+
+    fsm_dpi_dns_reset_state();
+    mgr->initialized = false;
+}
+
 void
 populate_dns_record(char *qname, size_t idx, uint8_t type, uint8_t ip_version,
                     uint16_t ttl, void *value, uint16_t length, uint16_t offset)
@@ -1248,6 +1480,9 @@ run_test_dns(void)
     RUN_TEST(test_fsm_dpi_dns_process_attr_no_qname);
     RUN_TEST(test_fsm_dpi_dns_process_attr_incomplete_response);
     RUN_TEST(test_fsm_dpi_dns_process_attr_no_answer);
+    RUN_TEST(test_fsm_dpi_dns_process_attr_too_many_answers);
+    RUN_TEST(test_fsm_dpi_dns_process_attr_oversized_address);
+    RUN_TEST(test_fsm_dpi_dns_populate_response_ips_bounded);
     RUN_TEST(test_fsm_dpi_dns_update_response_ips);
     RUN_TEST(test_fsm_dpi_dns_update_v4_tag_generation);
     RUN_TEST(test_fsm_dpi_dns_update_v6_tag_generation);

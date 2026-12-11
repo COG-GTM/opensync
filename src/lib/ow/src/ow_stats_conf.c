@@ -788,8 +788,9 @@ ow_stats_conf_sub_report_bss_scan(struct ow_stats_conf_entry *e,
     snprintf(r->entry.bssid,sizeof(r->entry.ssid), "%s", bssid_str);
 
     if (ssid != NULL) {
-        memcpy(r->entry.ssid, osw_tlv_get_data(ssid), ssid->len);
-        r->entry.ssid[ssid->len] = '\0';
+        const size_t ssid_len = MIN(ssid->len, sizeof(r->entry.ssid) - 1);
+        memcpy(r->entry.ssid, osw_tlv_get_data(ssid), ssid_len);
+        r->entry.ssid[ssid_len] = '\0';
     }
 
     if (width != NULL) {
@@ -2519,4 +2520,58 @@ OSW_UT(ow_stats_conf_report_counter)
 
     ow_stats_conf_entry_stop(&e1);
     assert(ow_stats_conf_entry_process__(&e1) == OW_STATS_CONF_ENTRY_PROCESS_NOP);
+}
+
+OSW_UT(ow_stats_conf_bss_scan_ssid_overflow)
+{
+    const struct osw_stats_defs *defs = osw_stats_defs_lookup(OSW_STATS_BSS_SCAN);
+    const struct osw_hwaddr addr = { .octet = {1} };
+    const struct osw_tlv_hdr *tb[OSW_STATS_BSS_SCAN_MAX__];
+    const struct osw_tlv_hdr *hdr;
+    struct ow_stats_conf c;
+    struct osw_tlv t;
+    char ssid[255];
+    MEMZERO(c);
+    MEMZERO(t);
+    MEMZERO(tb);
+    memset(ssid, 'A', sizeof(ssid));
+
+    struct ow_stats_conf_entry e = {
+        .conf = &c,
+        .id = "e1",
+    };
+    ds_dlist_init(&e.neighbors, dpp_neighbor_record_list_t, node);
+    ow_stats_conf_init(&c);
+    ow_stats_conf_band_set__(&c, "phy0", 0, OW_STATS_CONF_RADIO_TYPE_2G);
+    e.params.radio_type = OW_STATS_CONF_RADIO_TYPE_2G;
+    e.params.scan_type = OW_STATS_CONF_SCAN_TYPE_OFF_CHAN;
+
+    osw_tlv_put_string(&t, OSW_STATS_BSS_SCAN_PHY_NAME, "phy0");
+    osw_tlv_put_hwaddr(&t, OSW_STATS_BSS_SCAN_MAC_ADDRESS, &addr);
+    osw_tlv_put_u32(&t, OSW_STATS_BSS_SCAN_FREQ_MHZ, 2412);
+    osw_tlv_put_buf(&t, OSW_STATS_BSS_SCAN_SSID, ssid, sizeof(ssid));
+
+    /* The stats policy drops SSIDs longer than 802.11 allows */
+    assert(defs != NULL);
+    osw_tlv_parse(t.data, t.used, defs->tpolicy, tb, OSW_STATS_BSS_SCAN_MAX__);
+    assert(tb[OSW_STATS_BSS_SCAN_PHY_NAME] != NULL);
+    assert(tb[OSW_STATS_BSS_SCAN_SSID] == NULL);
+
+    /* The report must not overflow radio_essid_t even if handed one */
+    osw_tlv_for_each(hdr, t.data, t.used) {
+        if (hdr->id < OSW_STATS_BSS_SCAN_MAX__) tb[hdr->id] = hdr;
+    }
+    assert(tb[OSW_STATS_BSS_SCAN_SSID] != NULL);
+    assert(tb[OSW_STATS_BSS_SCAN_SSID]->len > sizeof(((dpp_neighbor_record_t *)0)->ssid));
+
+    ow_stats_conf_sub_report_bss_scan(&e, defs, tb, 0.0);
+    const dpp_neighbor_record_list_t *r = ds_dlist_head(&e.neighbors);
+    assert(r != NULL);
+    assert(r->entry.ssid[sizeof(r->entry.ssid) - 1] == '\0');
+    assert(strlen(r->entry.ssid) == sizeof(r->entry.ssid) - 1);
+    assert(memcmp(r->entry.ssid, ssid, sizeof(r->entry.ssid) - 1) == 0);
+
+    ow_stats_conf_entry_free_neighbors(&e);
+    ow_stats_conf_band_set__(&c, "phy0", 0, OW_STATS_CONF_RADIO_TYPE_UNSPEC);
+    osw_tlv_fini(&t);
 }
