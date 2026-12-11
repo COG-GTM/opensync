@@ -25,6 +25,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -34,14 +37,61 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "revssh_dropbear.c"
 
 #define MARKER_FILE "/tmp/test_revssh_injected"
+#define FAKE_BIN_DIR "/tmp/test_revssh_bin"
+#define FAKE_ARGS_FILE "/tmp/test_revssh_args"
 
 const char *ut_name = "revssh_tests";
 
 static revssh_t *g_revssh;
 
+/*
+ * A fake dbclient placed first in PATH records the arguments it was called
+ * with, one per line, so the tests can check what the command received.
+ */
+static void fake_bin_install(void)
+{
+    FILE *f;
+
+    mkdir(FAKE_BIN_DIR, 0755);
+    f = fopen(FAKE_BIN_DIR "/dbclient", "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("#!/bin/sh\nprintf '%s\\n' \"$@\" > " FAKE_ARGS_FILE "\n", f);
+    fclose(f);
+    chmod(FAKE_BIN_DIR "/dbclient", 0755);
+
+    setenv("PATH", FAKE_BIN_DIR ":/usr/sbin:/usr/bin:/sbin:/bin", 1);
+}
+
+static void fake_bin_remove(void)
+{
+    unlink(FAKE_BIN_DIR "/dbclient");
+    rmdir(FAKE_BIN_DIR);
+    unlink(FAKE_ARGS_FILE);
+}
+
+static bool fake_bin_got_arg(const char *arg)
+{
+    char line[256];
+    bool found = false;
+    FILE *f;
+
+    f = fopen(FAKE_ARGS_FILE, "r");
+    if (f == NULL) return false;
+
+    while (!found && fgets(line, sizeof(line), f) != NULL)
+    {
+        line[strcspn(line, "\n")] = '\0';
+        found = (strcmp(line, arg) == 0);
+    }
+    fclose(f);
+
+    return found;
+}
+
 static void revssh_setUp(void)
 {
     unlink(MARKER_FILE);
+    unlink(FAKE_ARGS_FILE);
     g_revssh = revssh_new();
     TEST_ASSERT_NOT_NULL(g_revssh);
 }
@@ -54,6 +104,7 @@ static void revssh_tearDown(void)
         g_revssh = NULL;
     }
     unlink(MARKER_FILE);
+    unlink(FAKE_ARGS_FILE);
 }
 
 static void loop_timeout_cb(struct ev_loop *loop, ev_timer *w, int revents)
@@ -76,6 +127,8 @@ void test_server_params_valid_accepted(void)
     TEST_ASSERT_TRUE(revssh_server_params_set(g_revssh, "revssh.example.com", 2222, "opensync_user"));
     TEST_ASSERT_TRUE(revssh_server_params_set(g_revssh, "192.0.2.10", 22, "root"));
     TEST_ASSERT_TRUE(revssh_server_params_set(g_revssh, "2001:db8::1", 22, "user.name-1"));
+    TEST_ASSERT_TRUE(revssh_server_params_set(g_revssh, "fe80::1%br-home", 22, "root"));
+    TEST_ASSERT_TRUE(revssh_server_params_set(g_revssh, "revssh.example.com.", 22, "root"));
 }
 
 void test_server_host_shell_metachars_rejected(void)
@@ -113,6 +166,9 @@ void test_client_start_host_not_shell_expanded(void)
     revssh_dropbear_client_stop(g_revssh);
 
     TEST_ASSERT_TRUE_MESSAGE(access(MARKER_FILE, F_OK) != 0, "Shell payload in server host/user was executed");
+    TEST_ASSERT_TRUE_MESSAGE(fake_bin_got_arg("`touch " MARKER_FILE "`"), "dbclient did not get server user verbatim");
+    TEST_ASSERT_TRUE_MESSAGE(fake_bin_got_arg("x$(touch " MARKER_FILE ")"), "dbclient did not get server host verbatim");
+    TEST_ASSERT_TRUE(fake_bin_got_arg(g_revssh->rs_keyfile));
 }
 
 int main(int argc, char *argv[])
@@ -120,7 +176,7 @@ int main(int argc, char *argv[])
     (void)argc;
     (void)argv;
 
-    ut_init(ut_name, NULL, NULL);
+    ut_init(ut_name, fake_bin_install, fake_bin_remove);
     ut_setUp_tearDown(ut_name, revssh_setUp, revssh_tearDown);
 
     RUN_TEST(test_server_params_valid_accepted);

@@ -25,6 +25,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -36,17 +39,65 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "unity.h"
 
 #define MARKER_FILE "/tmp/test_lnx_route_rule_injected"
+#define FAKE_BIN_DIR "/tmp/test_lnx_route_rule_bin"
+#define FAKE_ARGS_FILE "/tmp/test_lnx_route_rule_args"
 
 const char *ut_name = "lnx_route_rule_tests";
+
+/*
+ * A fake ip placed first in PATH records the arguments it was called
+ * with, one per line, so the tests can check what the command received.
+ */
+static void fake_bin_install(void)
+{
+    FILE *f;
+
+    mkdir(FAKE_BIN_DIR, 0755);
+    f = fopen(FAKE_BIN_DIR "/ip", "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("#!/bin/sh\nprintf '%s\\n' \"$@\" > " FAKE_ARGS_FILE "\n", f);
+    fclose(f);
+    chmod(FAKE_BIN_DIR "/ip", 0755);
+
+    setenv("PATH", FAKE_BIN_DIR ":/usr/sbin:/usr/bin:/sbin:/bin", 1);
+}
+
+static void fake_bin_remove(void)
+{
+    unlink(FAKE_BIN_DIR "/ip");
+    rmdir(FAKE_BIN_DIR);
+    unlink(FAKE_ARGS_FILE);
+}
+
+static bool fake_bin_got_arg(const char *arg)
+{
+    char line[256];
+    bool found = false;
+    FILE *f;
+
+    f = fopen(FAKE_ARGS_FILE, "r");
+    if (f == NULL) return false;
+
+    while (!found && fgets(line, sizeof(line), f) != NULL)
+    {
+        line[strcspn(line, "\n")] = '\0';
+        found = (strcmp(line, arg) == 0);
+    }
+    fclose(f);
+
+    return found;
+}
 
 static void lnx_route_rule_setUp(void)
 {
     unlink(MARKER_FILE);
+    unlink(FAKE_ARGS_FILE);
 }
 
 static void lnx_route_rule_tearDown(void)
 {
     unlink(MARKER_FILE);
+    unlink(FAKE_ARGS_FILE);
 }
 
 /*
@@ -74,6 +125,9 @@ void test_iif_shell_injection_not_executed(void)
     lnx_route_rule_fini(&rr);
 
     TEST_ASSERT_TRUE_MESSAGE(access(MARKER_FILE, F_OK) != 0, "Shell payload in rs_input_if was executed");
+    TEST_ASSERT_TRUE(fake_bin_got_arg("iif"));
+    TEST_ASSERT_TRUE_MESSAGE(fake_bin_got_arg("x$(touch " MARKER_FILE ")"), "ip did not get rs_input_if verbatim");
+    TEST_ASSERT_FALSE(fake_bin_got_arg("oif"));
 }
 
 void test_oif_shell_injection_not_executed(void)
@@ -89,6 +143,9 @@ void test_oif_shell_injection_not_executed(void)
     lnx_route_rule_fini(&rr);
 
     TEST_ASSERT_TRUE_MESSAGE(access(MARKER_FILE, F_OK) != 0, "Shell payload in rs_output_if was executed");
+    TEST_ASSERT_TRUE(fake_bin_got_arg("oif"));
+    TEST_ASSERT_TRUE_MESSAGE(fake_bin_got_arg("lo$(touch " MARKER_FILE ")"), "ip did not get rs_output_if verbatim");
+    TEST_ASSERT_FALSE(fake_bin_got_arg("iif"));
 }
 
 int main(int argc, char *argv[])
@@ -96,7 +153,7 @@ int main(int argc, char *argv[])
     (void)argc;
     (void)argv;
 
-    ut_init(ut_name, NULL, NULL);
+    ut_init(ut_name, fake_bin_install, fake_bin_remove);
     ut_setUp_tearDown(ut_name, lnx_route_rule_setUp, lnx_route_rule_tearDown);
 
     RUN_TEST(test_iif_shell_injection_not_executed);
