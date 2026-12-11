@@ -77,8 +77,10 @@ static void fake_bin_remove(void)
     rmdir(g_fake_dir);
 }
 
-static bool fake_bin_got_arg(const char *arg)
+/* True if the fake binary got argument "first" immediately followed by "second". */
+static bool fake_bin_got_args(const char *first, const char *second)
 {
+    char prev[256] = "";
     char line[256];
     bool found = false;
     FILE *f;
@@ -89,7 +91,8 @@ static bool fake_bin_got_arg(const char *arg)
     while (!found && fgets(line, sizeof(line), f) != NULL)
     {
         line[strcspn(line, "\n")] = '\0';
-        found = (strcmp(line, arg) == 0);
+        found = (strcmp(prev, first) == 0 && strcmp(line, second) == 0);
+        STRSCPY(prev, line);
     }
     fclose(f);
 
@@ -137,6 +140,7 @@ void test_server_params_valid_accepted(void)
     TEST_ASSERT_TRUE(revssh_server_params_set(g_revssh, "2001:db8::1", 22, "user.name-1"));
     TEST_ASSERT_TRUE(revssh_server_params_set(g_revssh, "fe80::1%br-home", 22, "root"));
     TEST_ASSERT_TRUE(revssh_server_params_set(g_revssh, "revssh.example.com.", 22, "root"));
+    TEST_ASSERT_TRUE(revssh_server_params_set(g_revssh, "revssh.example.com", 22, "alice@example.com"));
 }
 
 void test_server_host_shell_metachars_rejected(void)
@@ -179,9 +183,9 @@ void test_client_start_host_not_shell_expanded(void)
     revssh_dropbear_client_stop(g_revssh);
 
     TEST_ASSERT_TRUE_MESSAGE(access(MARKER_FILE, F_OK) != 0, "Shell payload in server host/user was executed");
-    TEST_ASSERT_TRUE_MESSAGE(fake_bin_got_arg("`touch " MARKER_FILE "`"), "dbclient did not get server user verbatim");
-    TEST_ASSERT_TRUE_MESSAGE(fake_bin_got_arg("x$(touch " MARKER_FILE ")"), "dbclient did not get server host verbatim");
-    TEST_ASSERT_TRUE(fake_bin_got_arg(g_revssh->rs_keyfile));
+    TEST_ASSERT_TRUE_MESSAGE(fake_bin_got_args("-l", "`touch " MARKER_FILE "`"), "dbclient did not get server user verbatim");
+    TEST_ASSERT_TRUE_MESSAGE(fake_bin_got_args("x$(touch " MARKER_FILE ")", "-y"), "dbclient did not get server host verbatim");
+    TEST_ASSERT_TRUE(fake_bin_got_args("-i", g_revssh->rs_keyfile));
 }
 
 int main(int argc, char *argv[])
