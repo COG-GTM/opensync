@@ -63,8 +63,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #define REVSSH_DBCLIENT_IO_TIMEOUT                    25   /* Seconds */
 
-#define REVSSH_SERVER_HOST_MAX_LEN                    253  /* Max DNS hostname length */
-#define REVSSH_SERVER_USER_MAX_LEN                    32   /* Max user name length */
+#define REVSSH_SERVER_HOST_MAX_LEN                    254  /* Max DNS name length, with trailing dot */
+#define REVSSH_SERVER_USER_MAX_LEN                    256  /* Max user name length, as in schema */
 
 struct revssh
 {
@@ -348,8 +348,8 @@ bool revssh_server_params_set(revssh_t *self, const char *host, int port, const 
         return false;
     }
 
-    /* Hostname, IPv4 or IPv6 address: */
-    if (!revssh_server_param_is_valid(host, REVSSH_SERVER_HOST_MAX_LEN, ".-_:"))
+    /* Hostname, IPv4 or IPv6 address (optionally with a %scope suffix): */
+    if (!revssh_server_param_is_valid(host, REVSSH_SERVER_HOST_MAX_LEN, ".-_:%"))
     {
         LOG(ERR, "revssh: Invalid server host");
         return false;
