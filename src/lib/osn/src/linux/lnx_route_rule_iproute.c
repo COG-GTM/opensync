@@ -39,7 +39,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #define LNX_ROUTE_RULE_DEF_PRIORITY 30000
 
-static bool run_iproute_rule_cmd(const char *iprule_cmd);
+static bool run_iproute_rule_cmd(const char *iprule_cmd, const osn_route_rule_cfg_t *rule_cfg);
 static bool build_iproute_rule_cmd(
         char *buff,
         int size,
@@ -54,7 +54,11 @@ bool lnx_route_rule_init(lnx_route_rule_t *self)
 }
 
 /* According to this policy routing rule configuration build a suitable
- * iproute2 command for adding/deleting such a policy route rule. */
+ * iproute2 command for adding/deleting such a policy route rule.
+ *
+ * Interface names are not part of the script text: they are referenced
+ * as positional parameters "$1" (input) and "$2" (output), see
+ * run_iproute_rule_cmd(). */
 static bool build_iproute_rule_cmd(
         char *buff,
         int size,
@@ -97,13 +101,13 @@ static bool build_iproute_rule_cmd(
 
     if (rule_cfg->rc_selector.rs_input_if[0])
     {
-        n += snprintf(buff + n, size - n, " iif %s", rule_cfg->rc_selector.rs_input_if);
+        n += snprintf(buff + n, size - n, " iif \"$1\"");
         if (n >= size) return false;
     }
 
     if (rule_cfg->rc_selector.rs_output_if[0])
     {
-        n += snprintf(buff + n, size - n, " oif %s", rule_cfg->rc_selector.rs_output_if);
+        n += snprintf(buff + n, size - n, " oif \"$2\"");
         if (n >= size) return false;
     }
 
@@ -159,12 +163,17 @@ static bool build_iproute_rule_cmd(
     return true;
 }
 
-/* Run the specified iproute2 command on the system. */
-static bool run_iproute_rule_cmd(const char *iprule_cmd)
+/* Run the specified iproute2 command on the system, passing the interface
+ * names as positional parameters $1 and $2. */
+static bool run_iproute_rule_cmd(const char *iprule_cmd, const osn_route_rule_cfg_t *rule_cfg)
 {
     int rc;
 
-    rc = execsh_log(LOG_SEVERITY_DEBUG, iprule_cmd);
+    rc = execsh_log(
+            LOG_SEVERITY_DEBUG,
+            iprule_cmd,
+            (char *)rule_cfg->rc_selector.rs_input_if,
+            (char *)rule_cfg->rc_selector.rs_output_if);
 
     return (rc == 0);
 }
@@ -210,7 +219,7 @@ static bool lnx_route_rule_cfg_apply(const osn_route_rule_cfg_t *rule_cfg, bool 
     }
 
     /* Run the iproute2 command: */
-    if (!run_iproute_rule_cmd(ip_rule_cmd))
+    if (!run_iproute_rule_cmd(ip_rule_cmd, rule_cfg))
     {
         LOG(ERR, "Error %s policy route rule.", (enable ? "adding" : "deleting"));
         return false;

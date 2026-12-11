@@ -28,6 +28,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
+#include <net/if.h>
 
 #include "osn_types.h"
 #include "osn_route_rule.h"
@@ -194,6 +196,25 @@ static bool nm2_route_rule_remove(struct nm2_route_rule_cfg *nm2_rrule_cfg)
 }
 
 /*
+ * Check that an interface name is a valid Linux interface name consisting
+ * only of [A-Za-z0-9._-] and at most IFNAMSIZ-1 characters long.
+ */
+static bool nm2_route_rule_ifname_is_valid(const char *ifname)
+{
+    size_t len = strnlen(ifname, IFNAMSIZ);
+    size_t i;
+
+    if (len == 0 || len >= IFNAMSIZ) return false;
+
+    for (i = 0; i < len; i++)
+    {
+        if (!isalnum((unsigned char)ifname[i]) && strchr("._-", ifname[i]) == NULL) return false;
+    }
+
+    return true;
+}
+
+/*
  * Set policy routing rule config from schema to OSN struct.
  */
 static bool nm2_route_rule_config_set(
@@ -259,6 +280,11 @@ static bool nm2_route_rule_config_set(
 
     if (conf->selector_input_intf_exists)
     {
+        if (!nm2_route_rule_ifname_is_valid(conf->selector_input_intf))
+        {
+            LOG(ERR, "nm2_route_rule: %s: Invalid selector_input_intf", conf->name);
+            return false;
+        }
         STRSCPY(rule_cfg->rc_selector.rs_input_if, conf->selector_input_intf);
     }
     else
@@ -268,6 +294,11 @@ static bool nm2_route_rule_config_set(
 
     if (conf->selector_output_intf_exists)
     {
+        if (!nm2_route_rule_ifname_is_valid(conf->selector_output_intf))
+        {
+            LOG(ERR, "nm2_route_rule: %s: Invalid selector_output_intf", conf->name);
+            return false;
+        }
         STRSCPY(rule_cfg->rc_selector.rs_output_if, conf->selector_output_intf);
     }
     else

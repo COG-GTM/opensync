@@ -28,6 +28,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
+#include <ctype.h>
 #include <errno.h>
 
 #include <unistd.h>
@@ -61,6 +62,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define REVSSH_STATUS_REPORT_DEBOUNCE                 1.2  /* Seconds */
 
 #define REVSSH_DBCLIENT_IO_TIMEOUT                    25   /* Seconds */
+
+#define REVSSH_SERVER_HOST_MAX_LEN                    253  /* Max DNS hostname length */
+#define REVSSH_SERVER_USER_MAX_LEN                    32   /* Max user name length */
 
 struct revssh
 {
@@ -316,11 +320,44 @@ bool revssh_del(revssh_t *self)
     return retval;
 }
 
+/*
+ * Check that a server parameter is 1..max_len characters long, consists only
+ * of alphanumerics and the allowed punctuation characters and does not start
+ * with '-' (so that it can never be interpreted as a command line option).
+ */
+static bool revssh_server_param_is_valid(const char *str, size_t max_len, const char *allowed_punct)
+{
+    size_t len = strnlen(str, max_len + 1);
+    size_t i;
+
+    if (len == 0 || len > max_len || str[0] == '-') return false;
+
+    for (i = 0; i < len; i++)
+    {
+        if (!isalnum((unsigned char)str[i]) && strchr(allowed_punct, str[i]) == NULL) return false;
+    }
+
+    return true;
+}
+
 bool revssh_server_params_set(revssh_t *self, const char *host, int port, const char *user)
 {
     if (host == NULL || user == NULL)
     {
         LOG(ERR, "revssh: Server host or server user configuration invalid");
+        return false;
+    }
+
+    /* Hostname, IPv4 or IPv6 address: */
+    if (!revssh_server_param_is_valid(host, REVSSH_SERVER_HOST_MAX_LEN, ".-_:"))
+    {
+        LOG(ERR, "revssh: Invalid server host");
+        return false;
+    }
+
+    if (!revssh_server_param_is_valid(user, REVSSH_SERVER_USER_MAX_LEN, ".-_"))
+    {
+        LOG(ERR, "revssh: Invalid server user");
         return false;
     }
 
@@ -884,6 +921,7 @@ static bool revssh_dropbear_client_start(revssh_t *self, int delay)
 {
     char revssh_client_cmd[512];
     pid_t client_pid;
+    int rc;
 
     /* Start with a delay: */
     if (delay > 0)
@@ -905,23 +943,34 @@ static bool revssh_dropbear_client_start(revssh_t *self, int delay)
      * be available, Drobear must NOT be configured with --disable-syslog.
      */
 
+    /*
+     * The keyfile, user and host are passed as positional parameters ("$1", "$2", "$3")
+     * and are never part of the script text.
+     */
     memset(revssh_client_cmd, 0, sizeof(revssh_client_cmd));
-    snprintf(
+    rc = snprintf(
             revssh_client_cmd,
             sizeof(revssh_client_cmd),
-            "%s -i %s -l %s -N -T -R%s:%d:%s:%d %s -y -p %d -I %d -o UseSyslog=yes",
+            "%s -i \"$1\" -l \"$2\" -N -T -R%s:%d:%s:%d \"$3\" -y -p %d -I %d -o UseSyslog=yes",
             CONFIG_REVSSH_DROPBEAR_CLIENT,
-            self->rs_keyfile,
-            self->rs_server_user,
             FMT_osn_ipany_addr(*self->rs_remote_bind_addr),
             self->rs_remote_bind_port,
             FMT_osn_ipany_addr(*self->rs_local_addr),
             self->rs_local_port,
-            self->rs_server_host,
             self->rs_server_port,
             self->rs_idle_timeout);
+    if (rc < 0 || rc >= (int)sizeof(revssh_client_cmd))
+    {
+        LOG(ERR, "revssh: Error building revssh client command");
+        return false;
+    }
 
-    client_pid = execsh_async_start(&self->rs_revssh_client, revssh_client_cmd);
+    client_pid = execsh_async_start(
+            &self->rs_revssh_client,
+            revssh_client_cmd,
+            self->rs_keyfile,
+            self->rs_server_user,
+            self->rs_server_host);
 
     if (client_pid == -1)
     {
