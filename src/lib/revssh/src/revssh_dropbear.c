@@ -355,7 +355,8 @@ bool revssh_server_params_set(revssh_t *self, const char *host, int port, const 
         return false;
     }
 
-    if (!revssh_server_param_is_valid(user, REVSSH_SERVER_USER_MAX_LEN, ".-_"))
+    /* Login name, optionally realm-qualified (user@realm): */
+    if (!revssh_server_param_is_valid(user, REVSSH_SERVER_USER_MAX_LEN, ".-_@"))
     {
         LOG(ERR, "revssh: Invalid server user");
         return false;
