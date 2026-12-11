@@ -24,6 +24,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,11 +37,13 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "revssh_dropbear.c"
 
-#define MARKER_FILE "/tmp/test_revssh_injected"
-#define FAKE_BIN_DIR "/tmp/test_revssh_bin"
-#define FAKE_ARGS_FILE "/tmp/test_revssh_args"
+#define MARKER_FILE "injected"
+#define FAKE_ARGS_FILE "args"
 
 const char *ut_name = "revssh_tests";
+
+/* Private dir (mode 0700) holding the fake binary, its argument capture and the marker; also the cwd. */
+static char g_fake_dir[] = "/tmp/test_revssh.XXXXXX";
 
 static revssh_t *g_revssh;
 
@@ -50,23 +53,28 @@ static revssh_t *g_revssh;
  */
 static void fake_bin_install(void)
 {
+    char path[PATH_MAX];
     FILE *f;
 
-    mkdir(FAKE_BIN_DIR, 0755);
-    f = fopen(FAKE_BIN_DIR "/dbclient", "w");
+    TEST_ASSERT_NOT_NULL(mkdtemp(g_fake_dir));
+    TEST_ASSERT_EQUAL_INT(0, chdir(g_fake_dir));
+    f = fopen("dbclient", "w");
     TEST_ASSERT_NOT_NULL(f);
-    fputs("#!/bin/sh\nprintf '%s\\n' \"$@\" > " FAKE_ARGS_FILE "\n", f);
+    fprintf(f, "#!/bin/sh\nprintf '%%s\\n' \"$@\" > %s/" FAKE_ARGS_FILE "\n", g_fake_dir);
     fclose(f);
-    chmod(FAKE_BIN_DIR "/dbclient", 0755);
+    chmod("dbclient", 0700);
 
-    setenv("PATH", FAKE_BIN_DIR ":/usr/sbin:/usr/bin:/sbin:/bin", 1);
+    TEST_ASSERT_TRUE(snprintf(path, sizeof(path), "%s:/usr/sbin:/usr/bin:/sbin:/bin", g_fake_dir) < (int)sizeof(path));
+    setenv("PATH", path, 1);
 }
 
 static void fake_bin_remove(void)
 {
-    unlink(FAKE_BIN_DIR "/dbclient");
-    rmdir(FAKE_BIN_DIR);
+    unlink("dbclient");
     unlink(FAKE_ARGS_FILE);
+    unlink(MARKER_FILE);
+    TEST_ASSERT_EQUAL_INT(0, chdir("/"));
+    rmdir(g_fake_dir);
 }
 
 static bool fake_bin_got_arg(const char *arg)
@@ -156,6 +164,11 @@ void test_server_params_option_injection_rejected(void)
 /* Even if a malicious value reaches the client start, it must not be run by the shell. */
 void test_client_start_host_not_shell_expanded(void)
 {
+    if (strchr(CONFIG_REVSSH_DROPBEAR_CLIENT, '/') != NULL)
+    {
+        TEST_IGNORE_MESSAGE("CONFIG_REVSSH_DROPBEAR_CLIENT is an absolute path; the fake dbclient in PATH cannot intercept it");
+    }
+
     FREE(g_revssh->rs_server_host);
     FREE(g_revssh->rs_server_user);
     g_revssh->rs_server_host = STRDUP("x$(touch " MARKER_FILE ")");

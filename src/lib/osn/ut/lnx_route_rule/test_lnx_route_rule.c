@@ -24,6 +24,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,11 +39,13 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "unit_test_utils.h"
 #include "unity.h"
 
-#define MARKER_FILE "/tmp/test_lnx_route_rule_injected"
-#define FAKE_BIN_DIR "/tmp/test_lnx_route_rule_bin"
-#define FAKE_ARGS_FILE "/tmp/test_lnx_route_rule_args"
+#define MARKER_FILE "injected"
+#define FAKE_ARGS_FILE "args"
 
 const char *ut_name = "lnx_route_rule_tests";
+
+/* Private dir (mode 0700) holding the fake binary, its argument capture and the marker; also the cwd. */
+static char g_fake_dir[] = "/tmp/test_lnx_route_rule.XXXXXX";
 
 /*
  * A fake ip placed first in PATH records the arguments it was called
@@ -50,23 +53,28 @@ const char *ut_name = "lnx_route_rule_tests";
  */
 static void fake_bin_install(void)
 {
+    char path[PATH_MAX];
     FILE *f;
 
-    mkdir(FAKE_BIN_DIR, 0755);
-    f = fopen(FAKE_BIN_DIR "/ip", "w");
+    TEST_ASSERT_NOT_NULL(mkdtemp(g_fake_dir));
+    TEST_ASSERT_EQUAL_INT(0, chdir(g_fake_dir));
+    f = fopen("ip", "w");
     TEST_ASSERT_NOT_NULL(f);
-    fputs("#!/bin/sh\nprintf '%s\\n' \"$@\" > " FAKE_ARGS_FILE "\n", f);
+    fprintf(f, "#!/bin/sh\nprintf '%%s\\n' \"$@\" > %s/" FAKE_ARGS_FILE "\n", g_fake_dir);
     fclose(f);
-    chmod(FAKE_BIN_DIR "/ip", 0755);
+    chmod("ip", 0700);
 
-    setenv("PATH", FAKE_BIN_DIR ":/usr/sbin:/usr/bin:/sbin:/bin", 1);
+    TEST_ASSERT_TRUE(snprintf(path, sizeof(path), "%s:/usr/sbin:/usr/bin:/sbin:/bin", g_fake_dir) < (int)sizeof(path));
+    setenv("PATH", path, 1);
 }
 
 static void fake_bin_remove(void)
 {
-    unlink(FAKE_BIN_DIR "/ip");
-    rmdir(FAKE_BIN_DIR);
+    unlink("ip");
     unlink(FAKE_ARGS_FILE);
+    unlink(MARKER_FILE);
+    TEST_ASSERT_EQUAL_INT(0, chdir("/"));
+    rmdir(g_fake_dir);
 }
 
 static bool fake_bin_got_arg(const char *arg)
